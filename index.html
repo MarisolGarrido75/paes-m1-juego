@@ -1,0 +1,171 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>PAES M1 · Juego</title>
+<link rel="stylesheet" href="/katex/katex.min.css">
+<link rel="stylesheet" href="/style.css">
+</head>
+<body>
+
+<section id="s-join" class="screen center on">
+  <div class="logo">PAES<span>·</span>M1</div>
+  <p class="sub">Matemática · juego en vivo</p>
+  <div class="card">
+    <label for="pin">PIN del juego</label>
+    <input id="pin" class="pin-in" inputmode="numeric" maxlength="6" placeholder="000000" autocomplete="off">
+    <label for="name">Tu nombre o apodo</label>
+    <input id="name" maxlength="20" placeholder="Ej: Camila R." autocomplete="off">
+    <p class="err" id="err"></p>
+    <button class="big" id="go">Entrar</button>
+  </div>
+</section>
+
+<section id="s-lobby" class="screen center">
+  <h1>¡Estás dentro!</h1>
+  <h2 id="lobby-name"></h2>
+  <p class="sub">Espera a que tu profesora inicie el juego…</p>
+  <div class="spinner"></div>
+  <p class="sub" id="lobby-n"></p>
+</section>
+
+<section id="s-q" class="screen">
+  <div class="bar"><span id="q-count"></span><span id="q-score"></span></div>
+  <div class="timer"><i id="q-bar"></i></div>
+  <div class="qbox"><div id="q-text"></div></div>
+  <div class="opts" id="q-opts"></div>
+</section>
+
+<section id="s-wait" class="screen center">
+  <h1>¡Respuesta enviada!</h1>
+  <p class="sub">Esperando a los demás…</p>
+  <div class="spinner"></div>
+  <div class="bar" style="width:100%;max-width:420px;justify-content:center"><span id="w-timer"></span></div>
+</section>
+
+<section id="s-rev" class="screen">
+  <div class="bar"><span id="r-count"></span><span id="r-score"></span></div>
+  <div class="fb" id="r-fb"><div class="big" id="r-big"></div><div class="pts" id="r-pts"></div></div>
+  <div class="ex" id="r-ex"><b>Cómo se resuelve</b><div id="r-extext"></div></div>
+  <div class="opts" id="r-opts" style="flex:none"></div>
+  <p class="sub" style="text-align:center;margin-top:12px" id="r-rank"></p>
+  <div class="board" id="r-board"></div>
+</section>
+
+<section id="s-final" class="screen center">
+  <h1 id="f-title"></h1>
+  <h2 id="f-sub"></h2>
+  <div class="board" id="f-board"></div>
+  <p class="sub" id="f-corr"></p>
+  <button class="ghost" onclick="location.href='/'">Jugar otra vez</button>
+</section>
+
+<script src="/socket.io/socket.io.js"></script>
+<script src="/katex/katex.min.js"></script>
+<script src="/katex/contrib/auto-render.min.js"></script>
+<script src="/common.js"></script>
+<script>
+const SCREENS = ['s-join', 's-lobby', 's-q', 's-wait', 's-rev', 's-final'];
+const socket = io();
+let myName = '', lastKey = '';
+
+const params = new URLSearchParams(location.search);
+if (params.get('pin')) $('pin').value = params.get('pin').replace(/\D/g, '').slice(0, 6);
+try { $('name').value = localStorage.getItem('paes-name') || ''; } catch (e) {}
+
+function join(token) {
+  const pin = $('pin').value.trim();
+  const name = $('name').value.trim();
+  $('err').textContent = '';
+  socket.emit('player:join', { pin, name, token }, (r) => {
+    if (!r.ok) {
+      if (token) { try { localStorage.removeItem('paes-session'); } catch (e) {} }
+      $('err').textContent = r.error || 'No se pudo entrar.';
+      return;
+    }
+    myName = name;
+    try {
+      localStorage.setItem('paes-name', name);
+      localStorage.setItem('paes-session', JSON.stringify({ pin, token: r.token, name }));
+    } catch (e) {}
+  });
+}
+$('go').onclick = () => join();
+$('name').addEventListener('keydown', (e) => { if (e.key === 'Enter') join(); });
+
+// reconexión automática (si se cae el internet o se recarga la página)
+function tryResume() {
+  try {
+    const s = JSON.parse(localStorage.getItem('paes-session') || 'null');
+    if (!s) return;
+    $('pin').value = s.pin; $('name').value = s.name; myName = s.name;
+    join(s.token);
+  } catch (e) {}
+}
+socket.on('connect', tryResume);
+
+function pick(i) {
+  socket.emit('player:answer', { choice: i });
+  show('s-wait', SCREENS);
+}
+
+socket.on('player:update', (v) => {
+  myName = v.name;
+  if (v.state === 'lobby') {
+    show('s-lobby', SCREENS);
+    $('lobby-name').textContent = v.name;
+    $('lobby-n').textContent = v.nPlayers + (v.nPlayers === 1 ? ' jugador conectado' : ' jugadores conectados');
+  } else if (v.state === 'question') {
+    if (v.answered) {
+      show('s-wait', SCREENS);
+      countdown($('q-bar'), $('w-timer'), v.remainingMs, v.limit * 1000);
+      return;
+    }
+    const key = v.pin + ':' + v.idx;
+    show('s-q', SCREENS);
+    if (key !== lastKey) {
+      lastKey = key;
+      $('q-count').textContent = 'Pregunta ' + (v.idx + 1) + ' de ' + v.total;
+      $('q-score').textContent = v.score.toLocaleString('es-CL') + ' pts';
+      setMath($('q-text'), v.question.text);
+      buildOptions($('q-opts'), v.question.opts, pick);
+    }
+    countdown($('q-bar'), null, v.remainingMs, v.limit * 1000);
+  } else if (v.state === 'reveal') {
+    stopCountdown();
+    lastKey = '';
+    show('s-rev', SCREENS);
+    $('r-count').textContent = 'Pregunta ' + (v.idx + 1) + ' de ' + v.total;
+    $('r-score').textContent = v.score.toLocaleString('es-CL') + ' pts';
+    const fb = $('r-fb'), l = v.last || {};
+    if (l.ok) {
+      fb.className = 'fb ok'; $('r-big').textContent = '¡Correcto!';
+      $('r-pts').textContent = '+' + l.pts + ' puntos' + (l.streak > 1 ? ' · racha de ' + l.streak + ' 🔥' : '');
+    } else if (l.choice === null || l.choice === undefined) {
+      fb.className = 'fb skip'; $('r-big').textContent = 'Sin respuesta'; $('r-pts').textContent = '+0 puntos';
+    } else {
+      fb.className = 'fb no'; $('r-big').textContent = 'Incorrecto'; $('r-pts').textContent = '+0 puntos';
+    }
+    setMath($('r-extext'), v.reveal.ex);
+    buildOptions($('r-opts'), v.question.opts, null);
+    [...$('r-opts').children].forEach((el, i) => {
+      if (i === v.reveal.correct) el.classList.add('ok'); else el.classList.add('dim');
+      if (i === v.choice) el.classList.add('mine');
+    });
+    $('r-rank').textContent = 'Vas en el lugar ' + v.rank + ' de ' + v.nPlayers;
+    boardRows($('r-board'), v.top, myName);
+  } else if (v.state === 'final') {
+    stopCountdown();
+    show('s-final', SCREENS);
+    const medal = v.rank === 1 ? '🥇' : v.rank === 2 ? '🥈' : v.rank === 3 ? '🥉' : '🎉';
+    $('f-title').textContent = medal + ' Lugar ' + v.rank + ' de ' + v.nPlayers;
+    $('f-sub').textContent = v.score.toLocaleString('es-CL') + ' puntos';
+    $('f-corr').textContent = v.correctCount + ' de ' + v.total + ' respuestas correctas';
+    boardRows($('f-board'), v.top, myName);
+    try { localStorage.removeItem('paes-session'); } catch (e) {}
+  }
+});
+</script>
+</body>
+</html>

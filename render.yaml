@@ -1,0 +1,11 @@
+services:
+  - type: web
+    name: paes-m1-juego
+    runtime: node
+    plan: free
+    buildCommand: npm install --omit=dev
+    startCommand: node server.js
+    healthCheckPath: /health
+    envVars:
+      - key: HOST_PASSWORD
+        generateValue: true

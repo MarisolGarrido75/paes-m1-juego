@@ -1,0 +1,214 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>PAES M1 · Panel docente</title>
+<link rel="stylesheet" href="/katex/katex.min.css">
+<link rel="stylesheet" href="/style.css">
+</head>
+<body>
+
+<section id="h-setup" class="screen center on">
+  <div class="logo">PAES<span>·</span>M1</div>
+  <p class="sub">Panel docente · crear juego</p>
+  <div class="card">
+    <div id="pw-wrap" style="display:none">
+      <label for="pw">Contraseña de docente</label>
+      <input id="pw" type="password" autocomplete="current-password">
+    </div>
+    <label>Ejes a incluir</label>
+    <div class="chips" id="ejes"></div>
+    <label for="n">Cantidad de preguntas</label>
+    <select id="n"><option>5</option><option selected>10</option><option>15</option><option>20</option><option>30</option><option>40</option></select>
+    <label for="lim">Tiempo por pregunta</label>
+    <select id="lim"><option value="20">20 segundos</option><option value="30" selected>30 segundos</option><option value="45">45 segundos</option><option value="60">1 minuto</option><option value="90">1 min 30 s</option><option value="120">2 minutos</option></select>
+    <p class="err" id="setup-err"></p>
+    <button class="big" id="create">Crear juego</button>
+  </div>
+</section>
+
+<section id="h-lobby" class="screen center">
+  <p class="sub">Entra a <b id="l-url"></b> o escanea el código</p>
+  <div class="lobby-grid">
+    <div class="pin" id="l-pin"></div>
+    <img class="qr" id="l-qr" alt="Código QR">
+  </div>
+  <h2 id="l-count"></h2>
+  <div class="players" id="l-players"></div>
+  <div class="row-actions"><button id="l-start" disabled>Comenzar</button></div>
+</section>
+
+<section id="h-q" class="screen">
+  <div class="bar"><span id="q-count"></span><span id="q-ans"></span><span id="q-time"></span></div>
+  <div class="timer"><i id="q-bar"></i></div>
+  <div class="qbox hostq"><div id="q-text"></div></div>
+  <div class="opts hostopts" id="q-opts"></div>
+  <div class="row-actions"><button class="ghost" id="q-skip">Cerrar pregunta ahora</button></div>
+</section>
+
+<section id="h-rev" class="screen">
+  <div class="bar"><span id="r-count"></span><span id="r-info"></span></div>
+  <div class="qbox hostq" style="min-height:90px"><div id="r-text"></div></div>
+  <div class="opts hostopts" id="r-opts" style="flex:none"></div>
+  <div class="ex"><b>Cómo se resuelve</b><div id="r-ex"></div></div>
+  <h2 style="text-align:center;margin-top:14px">Top 5</h2>
+  <div class="board" id="r-board"></div>
+  <div class="row-actions"><button id="r-next">Siguiente</button><button class="ghost" id="r-end">Terminar ahora</button></div>
+</section>
+
+<section id="h-final" class="screen center">
+  <h1>🏆 ¡Resultados finales!</h1>
+  <div class="podium" id="f-podium"></div>
+  <div class="row-actions"><button id="f-csv">Descargar resultados (CSV)</button><button class="ghost" onclick="location.href='/host'">Nuevo juego</button></div>
+  <h2 style="margin-top:18px">Detalle por alumno</h2>
+  <div class="tablewrap"><table id="f-table"></table></div>
+</section>
+
+<script src="/socket.io/socket.io.js"></script>
+<script src="/katex/katex.min.js"></script>
+<script src="/katex/contrib/auto-render.min.js"></script>
+<script src="/common.js"></script>
+<script>
+const SCREENS = ['h-setup', 'h-lobby', 'h-q', 'h-rev', 'h-final'];
+const EJES = ['Números', 'Álgebra', 'Geometría', 'Prob. y est.'];
+const socket = io();
+let last = null, lastKey = '';
+
+// ---- configuración
+EJES.forEach((e) => {
+  const l = document.createElement('label'); l.className = 'chip';
+  const c = document.createElement('input'); c.type = 'checkbox'; c.value = e; c.checked = true;
+  l.append(c, document.createTextNode(e)); $('ejes').appendChild(l);
+});
+fetch('/api/config').then((r) => r.json()).then((c) => { if (c.needsPassword) $('pw-wrap').style.display = 'block'; }).catch(() => {});
+function createGame(password) {
+  const ejes = [...$('ejes').querySelectorAll('input:checked')].map((i) => i.value);
+  socket.emit('host:create', { ejes, n: +$('n').value, limit: +$('lim').value, password }, (r) => {
+    if (!r.ok) {
+      $('setup-err').textContent = r.error;
+      if (/Contrase/.test(r.error)) $('pw-wrap').style.display = 'block';
+      return;
+    }
+    try { sessionStorage.setItem('paes-host', JSON.stringify({ pin: r.pin, hostToken: r.hostToken })); } catch (e) {}
+  });
+}
+$('create').onclick = () => { $('setup-err').textContent = ''; createGame($('pw').value); };
+
+// reanudar si el docente recarga la página
+socket.on('connect', () => {
+  try {
+    const s = JSON.parse(sessionStorage.getItem('paes-host') || 'null');
+    if (s) socket.emit('host:resume', s, (r) => { if (!r.ok) sessionStorage.removeItem('paes-host'); });
+  } catch (e) {}
+});
+
+$('l-start').onclick = () => socket.emit('host:next');
+$('r-next').onclick = () => socket.emit('host:next');
+$('q-skip').onclick = () => socket.emit('host:skip');
+$('r-end').onclick = () => { if (confirm('¿Terminar el juego y ver los resultados?')) socket.emit('host:end'); };
+
+socket.on('host:update', (v) => {
+  last = v;
+  if (v.state === 'lobby') {
+    show('h-lobby', SCREENS);
+    $('l-pin').textContent = v.pin;
+    $('l-url').textContent = location.host;
+    if (v.qr) $('l-qr').src = v.qr;
+    $('l-count').textContent = v.players.length + (v.players.length === 1 ? ' jugador' : ' jugadores');
+    $('l-start').disabled = v.players.length === 0;
+    const box = $('l-players'); box.textContent = '';
+    v.players.forEach((p) => {
+      const d = document.createElement('div'); d.className = 'pl' + (p.connected ? '' : ' off'); d.textContent = p.name; box.appendChild(d);
+    });
+  } else if (v.state === 'question') {
+    show('h-q', SCREENS);
+    const key = v.pin + ':' + v.idx;
+    if (key !== lastKey) {
+      lastKey = key;
+      $('q-count').textContent = 'Pregunta ' + (v.idx + 1) + ' de ' + v.total + ' · ' + v.question.eje;
+      setMath($('q-text'), v.question.text);
+      buildOptions($('q-opts'), v.question.opts, null);
+    }
+    const live = v.players.filter((p) => p.connected).length;
+    $('q-ans').textContent = v.answered + ' / ' + live + ' respondieron';
+    countdown($('q-bar'), $('q-time'), v.remainingMs, v.limit * 1000);
+  } else if (v.state === 'reveal') {
+    stopCountdown(); lastKey = '';
+    show('h-rev', SCREENS);
+    $('r-count').textContent = 'Pregunta ' + (v.idx + 1) + ' de ' + v.total;
+    const total = v.reveal.counts.reduce((a, b) => a + b, 0);
+    const ok = v.reveal.counts[v.reveal.correct];
+    $('r-info').textContent = ok + ' de ' + v.players.length + ' acertaron' + (total < v.players.length ? ' · ' + (v.players.length - total) + ' sin responder' : '');
+    setMath($('r-text'), v.question.text);
+    buildOptions($('r-opts'), v.question.opts, null);
+    [...$('r-opts').children].forEach((el, i) => {
+      el.classList.add(i === v.reveal.correct ? 'ok' : 'dim');
+      const c = document.createElement('span'); c.className = 'cnt'; c.textContent = v.reveal.counts[i]; el.appendChild(c);
+    });
+    setMath($('r-ex'), v.reveal.ex);
+    boardRows($('r-board'), v.top, null);
+    const lastQ = v.idx + 1 >= v.total;
+    $('r-next').textContent = lastQ ? 'Ver resultados finales' : 'Siguiente pregunta';
+  } else if (v.state === 'final') {
+    stopCountdown();
+    show('h-final', SCREENS);
+    try { sessionStorage.removeItem('paes-host'); } catch (e) {}
+    drawFinal(v);
+  }
+});
+
+function drawFinal(v) {
+  const pod = $('f-podium'); pod.textContent = '';
+  const order = [[1, 'p2', '🥈'], [0, 'p1', '🥇'], [2, 'p3', '🥉']];
+  order.forEach(([i, cls, medal]) => {
+    const r = v.ranking[i]; if (!r) return;
+    const d = document.createElement('div'); d.className = 'pod ' + cls;
+    const m = document.createElement('div'); m.className = 'medal'; m.textContent = medal;
+    const n = document.createElement('div'); n.className = 'nm'; n.textContent = r.name;
+    const s = document.createElement('div'); s.textContent = r.score.toLocaleString('es-CL');
+    d.append(m, n, s); pod.appendChild(d);
+  });
+  // tabla: alumno, puntaje, aciertos y aciertos por eje
+  const res = v.results, ejes = [...new Set(res.questions.map((q) => q.eje))];
+  const t = $('f-table'); t.textContent = '';
+  const head = ['#', 'Alumno', 'Puntaje', 'Aciertos'].concat(ejes);
+  const thead = document.createElement('tr');
+  head.forEach((h) => { const th = document.createElement('th'); th.textContent = h; thead.appendChild(th); });
+  t.appendChild(thead);
+  const rows = tableRows(v);
+  rows.forEach((r) => {
+    const tr = document.createElement('tr');
+    r.forEach((c) => { const td = document.createElement('td'); td.textContent = c; tr.appendChild(td); });
+    t.appendChild(tr);
+  });
+}
+function tableRows(v) {
+  const res = v.results, qs = res.questions, ejes = [...new Set(qs.map((q) => q.eje))];
+  return res.rows.map((r, i) => {
+    const ok = qs.reduce((a, _, k) => a + (r.log[k] && r.log[k].ok ? 1 : 0), 0);
+    const perEje = ejes.map((e) => {
+      const idx = qs.map((q, k) => (q.eje === e ? k : -1)).filter((k) => k >= 0);
+      return idx.filter((k) => r.log[k] && r.log[k].ok).length + '/' + idx.length;
+    });
+    return [v.ranking[i].rank, r.name, r.score, ok + '/' + qs.length].concat(perEje);
+  });
+}
+$('f-csv').onclick = () => {
+  if (!last || last.state !== 'final') return;
+  const res = last.results, qs = res.questions, ejes = [...new Set(qs.map((q) => q.eje))];
+  const q = (s) => '"' + String(s).replace(/"/g, '""') + '"';
+  const lines = [['Lugar', 'Alumno', 'Puntaje', 'Aciertos', 'Total'].concat(ejes.map((e) => 'Aciertos ' + e)).concat(qs.map((_, k) => 'P' + (k + 1))).map(q).join(',')];
+  res.rows.forEach((r, i) => {
+    const ok = qs.reduce((a, _, k) => a + (r.log[k] && r.log[k].ok ? 1 : 0), 0);
+    const perEje = ejes.map((e) => qs.reduce((a, qq, k) => a + (qq.eje === e && r.log[k] && r.log[k].ok ? 1 : 0), 0));
+    const per = qs.map((_, k) => (r.log[k] ? (r.log[k].c === null ? 'sin resp.' : r.log[k].ok ? 'correcta' : 'incorrecta') : 'sin resp.'));
+    lines.push([last.ranking[i].rank, r.name, r.score, ok, qs.length].concat(perEje).concat(per).map(q).join(','));
+  });
+  const blob = new Blob(['﻿' + lines.join('\n')], { type: 'text/csv;charset=utf-8' });
+  const a = document.createElement('a'); a.href = URL.createObjectURL(blob);
+  a.download = 'resultados-paes-' + last.pin + '.csv'; document.body.appendChild(a); a.click(); a.remove();
+};
+</script>
+</body>
+</html>
